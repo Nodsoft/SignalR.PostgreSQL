@@ -1,0 +1,8 @@
+{
+  "appHost": {
+    "path": "tests/SignalR.PostgreSQL.TestAppHost/SignalR.PostgreSQL.TestAppHost.csproj"
+  },
+  "sdk": {
+    "version": "17.0.0"
+  }
+}
