@@ -7,7 +7,9 @@ The solution had **44 test methods and 46 executable cases** before the migratio
 | Unit | `PostgreSqlHubLifetimeManagerTests` | 21 | 21 | Construction, connection and group lifecycle, routing, exclusions, and invocation content |
 | Unit | `PostgreSqlSignalRBuilderExtensionsTests` | 10 | 12 | Overload validation and dependency injection registration |
 | Integration | `PostgreSqlBackplaneIntegrationTests` | 13 | 13 | Local and cross-instance message delivery over PostgreSQL LISTEN/NOTIFY |
-| **Total** | | **44** | **46** | **33 unit and 13 integration cases** |
+| Integration | `PostgreSqlOutboxTransportTests` | 2 | 3 | Serialized byte boundary and exact large-payload delivery to SignalR clients on two instances |
+| Integration | `PostgreSqlOutboxLifecycleTests` | 3 | 3 | Delayed reads, publisher shutdown, and listener reconnect |
+| **Total** | | **49** | **52** | **33 unit and 19 integration cases** |
 
 ## Run the tests
 
@@ -86,3 +88,16 @@ If test discovery fails because TUnit cannot bind its loopback telemetry listene
 - `CrossInstance_SendConnectionAsync_OnlyDeliveredOnHoldingInstance`
 - `CrossInstance_SendGroupAsync_DeliversToGroupOnBothInstances`
 - `SendAllAsync_DeliveredMessage_CarriesCorrectMethodNameAndArgs`
+
+### `PostgreSqlOutboxTransportTests`
+
+- `SerializedByteBoundary_SelectsExpectedTransport` (7,500 and 7,501 serialized bytes)
+- `PayloadOverEightKiB_RoundTripsExactlyToClientsOnBothInstances`
+
+### `PostgreSqlOutboxLifecycleTests`
+
+The delayed-read and shutdown tests characterize the current ordering and cleanup behavior.
+
+- `DelayedOutboxRead_AllowsLaterInlineMessageToArriveFirst`
+- `PublisherShutdown_DeletesUnexpiredRowBeforeDelayedRead`
+- `ListenerReconnect_ReceivesNewOutboxMessage`
