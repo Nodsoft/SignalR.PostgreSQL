@@ -22,11 +22,14 @@ public sealed class PostgreSqlAspireFixture : AspireFixture<AppHost>
         await app.ResourceNotifications.WaitForResourceHealthyAsync(AppHost.DatabaseResourceName, cancellationToken);
     }
 
-    public async Task<NpgsqlDataSource> CreateDataSourceAsync(CancellationToken cancellationToken)
+    public async Task<NpgsqlDataSource> CreateDataSourceAsync(
+        CancellationToken cancellationToken, Action<NpgsqlConnectionStringBuilder>? configure = null)
     {
         var connectionString = await GetConnectionStringAsync(AppHost.DatabaseResourceName, cancellationToken)
             ?? throw new InvalidOperationException("The Aspire AppHost did not provide a PostgreSQL connection string.");
 
-        return NpgsqlDataSource.Create(connectionString);
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        configure?.Invoke(settings);
+        return NpgsqlDataSource.Create(settings.ConnectionString);
     }
 }

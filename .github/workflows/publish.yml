@@ -49,12 +49,6 @@ jobs:
       - uses: dotnet/nbgv@3cf2d96c2aa00675081b59f401356ac1fb81092f # v0.5.1
         id: nbgv
 
-      - name: Install Aspire CLI
-        run: |
-          dotnet tool install Aspire.Cli --version 17.0.0 --tool-path "$RUNNER_TEMP/aspire-tools"
-          "$RUNNER_TEMP/aspire-tools/aspire" setup --install-path "$RUNNER_TEMP/aspire-bundle" --non-interactive
-          echo "AspireCliBundlePath=$RUNNER_TEMP/aspire-bundle" >> "$GITHUB_ENV"
-
       - name: Restore dependencies
         run: dotnet restore
 
