@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
 namespace Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests;
@@ -325,17 +326,25 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlAspireFixture 
         var instanceB = await CreateManagerAsync(cancellationToken);
 
         var conn = new FakeHubConnectionContext("ci-conn-1");
+        var senderConn = new FakeHubConnectionContext("ci-sender-non-target");
         await instanceA.OnConnectedAsync(conn);
+        await instanceB.OnConnectedAsync(senderConn);
 
         // Instance B sends directly to the connection that lives on Instance A.
         await instanceB.SendConnectionAsync("ci-conn-1", "remoteDm", ["from-B"], cancellationToken);
+        // The sender processes this second inline notification after the direct message.
+        await instanceB.SendConnectionAsync(senderConn.ConnectionId, "senderBarrier", [], cancellationToken);
 
         using var delivery = CreateDeliveryCancellation(cancellationToken);
         await conn.WaitForMessageAsync(delivery.Token);
+        await senderConn.WaitForMessageAsync(delivery.Token);
 
         var message = await Assert.That(conn.ReceivedMessages).HasSingleItem();
         var inv = (await Assert.That(message).IsTypeOf<InvocationMessage>())!;
         await Assert.That(inv.Target).IsEqualTo("remoteDm");
+        var senderMessage = await Assert.That(senderConn.ReceivedMessages).HasSingleItem();
+        var senderInvocation = (await Assert.That(senderMessage).IsTypeOf<InvocationMessage>())!;
+        await Assert.That(senderInvocation.Target).IsEqualTo("senderBarrier");
     }
 
     [Test]
@@ -381,6 +390,8 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlAspireFixture 
         var inv = (await Assert.That(msg).IsTypeOf<InvocationMessage>())!;
         await Assert.That(inv.Target).IsEqualTo("greet");
         await Assert.That(inv.Arguments.Length).IsEqualTo(2);
+        await Assert.That(((JsonElement)inv.Arguments[0]!).GetString()).IsEqualTo("world");
+        await Assert.That(((JsonElement)inv.Arguments[1]!).GetInt32()).IsEqualTo(42);
     }
 
     // ── Disposal ──────────────────────────────────────────────────────────────
