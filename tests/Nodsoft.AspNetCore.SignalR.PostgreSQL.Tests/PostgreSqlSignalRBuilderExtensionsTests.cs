@@ -11,29 +11,31 @@ public sealed class PostgreSqlSignalRBuilderExtensionsTests
 {
     // ── AddPostgreSqlBackplane(dataSource) ────────────────────────────────────
 
-    [Fact]
-    public void AddPostgreSqlBackplane_DataSource_Throws_WhenBuilderIsNull()
+    [Test]
+    public async Task AddPostgreSqlBackplane_DataSource_Throws_WhenBuilderIsNull()
     {
         ISignalRServerBuilder builder = null!;
-        NpgsqlDataSource dataSource = NpgsqlDataSource.Create("Host=localhost");
+        using NpgsqlDataSource dataSource = NpgsqlDataSource.Create("Host=localhost");
 
-        Assert.Throws<ArgumentNullException>(() => builder.AddPostgreSqlBackplane(dataSource));
+        await Assert.That(() => builder.AddPostgreSqlBackplane(dataSource))
+            .ThrowsExactly<ArgumentNullException>();
     }
 
-    [Fact]
-    public void AddPostgreSqlBackplane_DataSource_Throws_WhenDataSourceIsNull()
+    [Test]
+    public async Task AddPostgreSqlBackplane_DataSource_Throws_WhenDataSourceIsNull()
     {
         ServiceCollection services = new();
         ISignalRServerBuilder builder = services.AddSignalR();
 
-        Assert.Throws<ArgumentNullException>(() => builder.AddPostgreSqlBackplane((NpgsqlDataSource)null!));
+        await Assert.That(() => builder.AddPostgreSqlBackplane((NpgsqlDataSource)null!))
+            .ThrowsExactly<ArgumentNullException>();
     }
 
-    [Fact]
-    public void AddPostgreSqlBackplane_DataSource_RegistersHubLifetimeManager()
+    [Test]
+    public async Task AddPostgreSqlBackplane_DataSource_RegistersHubLifetimeManager()
     {
         ServiceCollection services = new();
-        NpgsqlDataSource dataSource = NpgsqlDataSource.Create("Host=localhost");
+        using NpgsqlDataSource dataSource = NpgsqlDataSource.Create("Host=localhost");
         services.AddSignalR().AddPostgreSqlBackplane(dataSource);
 
         // The backplane appends an open-generic descriptor; LastOrDefault resolves
@@ -41,36 +43,37 @@ public sealed class PostgreSqlSignalRBuilderExtensionsTests
         ServiceDescriptor? descriptor = services.LastOrDefault(
             d => d.ServiceType == typeof(HubLifetimeManager<>));
 
-        Assert.NotNull(descriptor);
-        Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
-        Assert.Equal(typeof(PostgreSqlHubLifetimeManager<>), descriptor.ImplementationType);
+        await Assert.That(descriptor).IsNotNull();
+        await Assert.That(descriptor!.Lifetime).IsEqualTo(ServiceLifetime.Singleton);
+        await Assert.That(descriptor.ImplementationType).IsEqualTo(typeof(PostgreSqlHubLifetimeManager<>));
     }
 
     // ── AddPostgreSqlBackplane(connectionString) ──────────────────────────────
 
-    [Fact]
-    public void AddPostgreSqlBackplane_ConnectionString_Throws_WhenBuilderIsNull()
+    [Test]
+    public async Task AddPostgreSqlBackplane_ConnectionString_Throws_WhenBuilderIsNull()
     {
         ISignalRServerBuilder builder = null!;
 
-        Assert.Throws<ArgumentNullException>(() => builder.AddPostgreSqlBackplane("Host=localhost"));
+        await Assert.That(() => builder.AddPostgreSqlBackplane("Host=localhost"))
+            .ThrowsExactly<ArgumentNullException>();
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void AddPostgreSqlBackplane_ConnectionString_Throws_WhenConnectionStringIsNullOrWhiteSpace(string? cs)
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("   ")]
+    public async Task AddPostgreSqlBackplane_ConnectionString_Throws_WhenConnectionStringIsNullOrWhiteSpace(string? cs)
     {
         ServiceCollection services = new();
         ISignalRServerBuilder builder = services.AddSignalR();
 
         // null produces ArgumentNullException (subtype); empty/whitespace produces ArgumentException.
-        Assert.ThrowsAny<ArgumentException>(() => builder.AddPostgreSqlBackplane(cs!));
+        await Assert.That(() => builder.AddPostgreSqlBackplane(cs!)).Throws<ArgumentException>();
     }
 
-    [Fact]
-    public void AddPostgreSqlBackplane_ConnectionString_RegistersHubLifetimeManager()
+    [Test]
+    public async Task AddPostgreSqlBackplane_ConnectionString_RegistersHubLifetimeManager()
     {
         ServiceCollection services = new();
         services.AddSignalR().AddPostgreSqlBackplane("Host=localhost;Database=test");
@@ -78,32 +81,34 @@ public sealed class PostgreSqlSignalRBuilderExtensionsTests
         ServiceDescriptor? descriptor = services.LastOrDefault(
             d => d.ServiceType == typeof(HubLifetimeManager<>));
 
-        Assert.NotNull(descriptor);
-        Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
-        Assert.Equal(typeof(PostgreSqlHubLifetimeManager<>), descriptor.ImplementationType);
+        await Assert.That(descriptor).IsNotNull();
+        await Assert.That(descriptor!.Lifetime).IsEqualTo(ServiceLifetime.Singleton);
+        await Assert.That(descriptor.ImplementationType).IsEqualTo(typeof(PostgreSqlHubLifetimeManager<>));
     }
 
     // ── AddPostgreSqlBackplane(Action<options>) ───────────────────────────────
 
-    [Fact]
-    public void AddPostgreSqlBackplane_Action_Throws_WhenBuilderIsNull()
+    [Test]
+    public async Task AddPostgreSqlBackplane_Action_Throws_WhenBuilderIsNull()
     {
         ISignalRServerBuilder builder = null!;
 
-        Assert.Throws<ArgumentNullException>(() => builder.AddPostgreSqlBackplane(_ => { }));
+        await Assert.That(() => builder.AddPostgreSqlBackplane(_ => { }))
+            .ThrowsExactly<ArgumentNullException>();
     }
 
-    [Fact]
-    public void AddPostgreSqlBackplane_Action_Throws_WhenActionIsNull()
+    [Test]
+    public async Task AddPostgreSqlBackplane_Action_Throws_WhenActionIsNull()
     {
         ServiceCollection services = new();
         ISignalRServerBuilder builder = services.AddSignalR();
 
-        Assert.Throws<ArgumentNullException>(() => builder.AddPostgreSqlBackplane((Action<PostgreSqlBackplaneOptions>)null!));
+        await Assert.That(() => builder.AddPostgreSqlBackplane((Action<PostgreSqlBackplaneOptions>)null!))
+            .ThrowsExactly<ArgumentNullException>();
     }
 
-    [Fact]
-    public void AddPostgreSqlBackplane_Action_RegistersHubLifetimeManager()
+    [Test]
+    public async Task AddPostgreSqlBackplane_Action_RegistersHubLifetimeManager()
     {
         ServiceCollection services = new();
         services.AddSignalR().AddPostgreSqlBackplane(o => o.ConnectionString = "Host=localhost;Database=test");
@@ -111,15 +116,15 @@ public sealed class PostgreSqlSignalRBuilderExtensionsTests
         ServiceDescriptor? descriptor = services.LastOrDefault(
             d => d.ServiceType == typeof(HubLifetimeManager<>));
 
-        Assert.NotNull(descriptor);
-        Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
-        Assert.Equal(typeof(PostgreSqlHubLifetimeManager<>), descriptor.ImplementationType);
+        await Assert.That(descriptor).IsNotNull();
+        await Assert.That(descriptor!.Lifetime).IsEqualTo(ServiceLifetime.Singleton);
+        await Assert.That(descriptor.ImplementationType).IsEqualTo(typeof(PostgreSqlHubLifetimeManager<>));
     }
 
     // ── Open generic registration ─────────────────────────────────────────────
 
-    [Fact]
-    public void AddPostgreSqlBackplane_RegistersOpenGenericLifetimeManager()
+    [Test]
+    public async Task AddPostgreSqlBackplane_RegistersOpenGenericLifetimeManager()
     {
         ServiceCollection services = new();
         services.AddSignalR().AddPostgreSqlBackplane("Host=localhost;Database=test");
@@ -129,8 +134,8 @@ public sealed class PostgreSqlSignalRBuilderExtensionsTests
         ServiceDescriptor? descriptor = services.LastOrDefault(
             d => d.ServiceType == typeof(HubLifetimeManager<>));
 
-        Assert.NotNull(descriptor);
-        Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
-        Assert.Equal(typeof(PostgreSqlHubLifetimeManager<>), descriptor.ImplementationType);
+        await Assert.That(descriptor).IsNotNull();
+        await Assert.That(descriptor!.Lifetime).IsEqualTo(ServiceLifetime.Singleton);
+        await Assert.That(descriptor.ImplementationType).IsEqualTo(typeof(PostgreSqlHubLifetimeManager<>));
     }
 }

@@ -2,6 +2,7 @@
   <Folder Name="/Solution Items/">
     <File Path=".gitignore" />
     <File Path="Directory.Build.props" />
+    <File Path="global.json" />
     <File Path="LICENSE" />
     <File Path="version.json" />
   </Folder>
@@ -20,5 +21,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests/Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests.csproj" />
     <Project Path="tests/Nodsoft.AspNetCore.SignalR.PostgreSQL.Tests/Nodsoft.AspNetCore.SignalR.PostgreSQL.Tests.csproj" />
+    <Project Path="tests/SignalR.PostgreSQL.TestAppHost/SignalR.PostgreSQL.TestAppHost.csproj" />
   </Folder>
 </Solution>

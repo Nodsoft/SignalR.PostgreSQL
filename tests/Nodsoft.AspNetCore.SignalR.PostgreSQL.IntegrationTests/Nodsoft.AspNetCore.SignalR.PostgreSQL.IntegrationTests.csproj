@@ -11,25 +11,16 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="coverlet.collector" Version="6.0.4">
-            <PrivateAssets>all</PrivateAssets>
-            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-        </PackageReference>
-        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
-        <PackageReference Include="Testcontainers.PostgreSql" Version="4.11.0" />
-        <PackageReference Include="xunit.v3" Version="3.2.0" />
-        <PackageReference Include="xunit.v3.runner.msbuild" Version="3.2.0">
-            <PrivateAssets>all</PrivateAssets>
-            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-        </PackageReference>
+        <PackageReference Include="Aspire.Hosting.Testing" Version="17.0.0" />
+        <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.5" />
+        <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.11" />
+        <PackageReference Include="TUnit" Version="1.87.12" />
+        <PackageReference Include="TUnit.Aspire" Version="1.87.12" />
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\Nodsoft.AspNetCore.SignalR.PostgreSQL\Nodsoft.AspNetCore.SignalR.PostgreSQL.csproj" />
-    </ItemGroup>
-
-    <ItemGroup>
-        <Using Include="Xunit" />
+        <ProjectReference Include="..\SignalR.PostgreSQL.TestAppHost\SignalR.PostgreSQL.TestAppHost.csproj" />
     </ItemGroup>
 
 </Project>

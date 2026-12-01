@@ -7,3 +7,6 @@ global using Nodsoft.AspNetCore.SignalR.PostgreSQL;
 global using Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests.Fixtures;
 global using Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests.Helpers;
 global using Npgsql;
+global using TUnit.Assertions;
+global using TUnit.Assertions.Extensions;
+global using TUnit.Core;

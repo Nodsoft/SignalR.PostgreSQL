@@ -1,7 +1,7 @@
-#:sdk Aspire.AppHost.Sdk@13.2.1
+#:sdk Aspire.AppHost.Sdk@17.0.0
 #:project ../Spike.Server/Spike.Server.csproj
 #:project ../Spike.Client/Spike.Client.csproj
-#:package Aspire.Hosting.PostgreSQL@*
+#:package Aspire.Hosting.PostgreSQL@17.0.0
 
 using Microsoft.AspNetCore.Builder;
 using Projects;

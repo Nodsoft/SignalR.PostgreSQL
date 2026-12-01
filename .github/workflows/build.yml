@@ -29,7 +29,7 @@ jobs:
       - name: Setup dotnet
         uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7 # v5.2.0
         with:
-          dotnet-version: '10.0'
+          global-json-file: global.json
 
       - uses: dotnet/nbgv@3cf2d96c2aa00675081b59f401356ac1fb81092f # v0.5.1
         id: nbgv
@@ -40,5 +40,9 @@ jobs:
       - name: Build
         run: dotnet build --no-restore
 
-      - name: Test
-        run: dotnet test --no-build --verbosity normal
+      - name: Unit tests
+        run: dotnet test --project tests/Nodsoft.AspNetCore.SignalR.PostgreSQL.Tests --no-build
+
+      - name: PostgreSQL integration tests
+        if: runner.os == 'Linux'
+        run: dotnet test --project tests/Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests --no-build
