@@ -33,7 +33,7 @@ public sealed class PostgreSqlOutboxLifecycleTests(PostgreSqlAspireFixture fixtu
     }
 
     [Test]
-    public async Task DelayedOutboxRead_AllowsLaterInlineMessageToArriveFirst(CancellationToken cancellationToken)
+    public async Task DelayedOutboxRead_PreservesNotificationOrder(CancellationToken cancellationToken)
     {
         NpgsqlDataSource database = await OpenDatabaseAsync(cancellationToken);
         await using NpgsqlDataSource peerSource = await CreatePeerDataSourceAsync(cancellationToken);
@@ -43,6 +43,7 @@ public sealed class PostgreSqlOutboxLifecycleTests(PostgreSqlAspireFixture fixtu
         await using var peer = await StartManagerAsync(peerSource, token);
         var client = new OrderedClient();
         await peer.OnConnectedAsync(client);
+        Task<InvocationMessage> firstDelivery = client.ReadAsync(token).AsTask();
 
         // LISTEN holds one pool slot. Borrowing the other prevents the peer's SELECT from running.
         await using (NpgsqlConnection fetchGate = await peerSource.OpenConnectionAsync(token))
@@ -50,46 +51,46 @@ public sealed class PostgreSqlOutboxLifecycleTests(PostgreSqlAspireFixture fixtu
             await publisher.SendConnectionAsync(client.ConnectionId, "large", [LargeArgument], token);
             await publisher.SendConnectionAsync(client.ConnectionId, "inline", [], token);
 
-            InvocationMessage first = await client.ReadAsync(token);
-            await Assert.That(first.Target).IsEqualTo("inline");
+            // Give the inline notification time to arrive while the earlier fetch is blocked.
+            await Task.WhenAny(firstDelivery, Task.Delay(TimeSpan.FromSeconds(1), token));
         }
 
+        InvocationMessage first = await firstDelivery;
+        await Assert.That(first.Target).IsEqualTo("large");
         InvocationMessage second = await client.ReadAsync(token);
-        await Assert.That(second.Target).IsEqualTo("large");
+        await Assert.That(second.Target).IsEqualTo("inline");
     }
 
     [Test]
-    public async Task PublisherShutdown_DeletesUnexpiredRowBeforeDelayedRead(CancellationToken cancellationToken)
+    public async Task PublisherShutdown_RetainsOutboxRowUntilExpiry(CancellationToken cancellationToken)
     {
         NpgsqlDataSource database = await OpenDatabaseAsync(cancellationToken);
         await using NpgsqlDataSource peerSource = await CreatePeerDataSourceAsync(cancellationToken);
         using CancellationTokenSource deadline = CreateDeadline(cancellationToken);
         CancellationToken token = deadline.Token;
-        var peerLog = new LifecycleLogger();
-        await using var peer = await StartManagerAsync(peerSource, token, peerLog);
+        await using var peer = await StartManagerAsync(peerSource, token);
         var client = new OrderedClient();
         await peer.OnConnectedAsync(client);
 
         await using (NpgsqlConnection fetchGate = await peerSource.OpenConnectionAsync(token))
         {
-            await using (var publisher = await StartManagerAsync(database, token))
+            await using (var publisher = await StartManagerAsync(database, token, outboxExpiry: TimeSpan.FromSeconds(5)))
             {
                 await publisher.SendConnectionAsync(client.ConnectionId, "large", [LargeArgument], token);
-                await publisher.SendConnectionAsync(client.ConnectionId, "barrier", [], token);
-                InvocationMessage barrier = await client.ReadAsync(token);
-                await Assert.That(barrier.Target).IsEqualTo("barrier");
-                await Assert.That(await CountRowsAsync(database, token)).IsEqualTo(1L);
             }
 
-            // Disposal wakes the background cleanup task. Keep the read gated until deletion commits.
-            while (await CountRowsAsync(database, token) != 0)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), token);
-            }
+            // Allow time for any cleanup triggered by disposal before the peer can fetch the row.
+            await Task.Delay(TimeSpan.FromSeconds(1), token);
+            await Assert.That(await CountRowsAsync(database, token)).IsEqualTo(1L);
         }
 
-        // The warning confirms that this peer consumed the marker and tried to fetch the deleted row.
-        await peerLog.MissingRow.Task.WaitAsync(token);
+        InvocationMessage delivery = await client.ReadAsync(token);
+        await Assert.That(delivery.Target).IsEqualTo("large");
+
+        while (await CountRowsAsync(database, token) != 0)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(50), token);
+        }
     }
 
     [Test]
@@ -142,14 +143,14 @@ public sealed class PostgreSqlOutboxLifecycleTests(PostgreSqlAspireFixture fixtu
         });
 
     private async Task<PostgreSqlHubLifetimeManager<OutboxLifecycleHub>> StartManagerAsync(
-        NpgsqlDataSource source, CancellationToken cancellationToken, LifecycleLogger? logger = null)
+        NpgsqlDataSource source, CancellationToken cancellationToken, LifecycleLogger? logger = null, TimeSpan? outboxExpiry = null)
     {
         logger ??= new LifecycleLogger();
         var options = Options.Create(new PostgreSqlBackplaneOptions
         {
             DataSource = source,
             OutboxTableName = _outboxTable,
-            OutboxExpiry = TimeSpan.FromMinutes(5),
+            OutboxExpiry = outboxExpiry ?? TimeSpan.FromMinutes(5),
         });
         var manager = new PostgreSqlHubLifetimeManager<OutboxLifecycleHub>(options, logger);
         try
@@ -210,7 +211,6 @@ public sealed class PostgreSqlOutboxLifecycleTests(PostgreSqlAspireFixture fixtu
     {
         public Channel<bool> Listening { get; } = Channel.CreateUnbounded<bool>();
         public TaskCompletionSource OutboxReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource MissingRow { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Reconnecting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
@@ -228,10 +228,6 @@ public sealed class PostgreSqlOutboxLifecycleTests(PostgreSqlAspireFixture fixtu
             else if (logLevel == LogLevel.Debug && message.StartsWith("Outbox table ", StringComparison.Ordinal))
             {
                 OutboxReady.TrySetResult();
-            }
-            else if (logLevel == LogLevel.Warning && message.StartsWith("Outbox row ", StringComparison.Ordinal))
-            {
-                MissingRow.TrySetResult();
             }
             else if (logLevel == LogLevel.Error && message.StartsWith("PostgreSQL backplane listener encountered an error", StringComparison.Ordinal))
             {

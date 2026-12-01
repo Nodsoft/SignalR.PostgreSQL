@@ -151,10 +151,13 @@ LISTEN "signalr__{hubname}"
 NpgsqlConnection.Notification event fires
   │
   ▼
-OnNotification(sender, NpgsqlNotificationEventArgs e)
-  │  JsonDocument.Parse(e.Payload)   ← single parse
+Enqueue e.Payload in arrival order
   │
-  ├── root has "outboxId" string property → HandleOutboxNotificationAsync(outboxId)
+  ▼
+Process next queued payload
+  │  JsonDocument.Parse(payload)   ← single parse
+  │
+  ├── root has "outboxId" string property → await outbox fetch before dispatch
   │       │  SELECT payload FROM {OutboxTableName} WHERE id = @id
   │       │  JsonSerializer.Deserialize<BackplaneMessage>(payload)
   │       ▼
@@ -222,13 +225,13 @@ WITH inserted AS (
 SELECT pg_notify(@channel, @marker) FROM inserted;
 ```
 
-PostgreSQL only delivers `NOTIFY` events to listeners on transaction commit, so by the time a peer's `OnNotification` fires, the inserted row is committed and visible to the receiver's `SELECT`.
+PostgreSQL delivers `NOTIFY` events on transaction commit. When a peer receives the notification, the inserted row is committed and visible to its `SELECT`.
 
 ### Cleanup
 
-After publishing, the manager schedules a fire-and-forget `DELETE` for the new row after `OutboxExpiry` (default 30 s). Receivers do **not** delete rows themselves — multiple instances may receive the same `NOTIFY`, and only one read attempt is needed per instance.
+After publishing, the manager schedules a fire-and-forget `DELETE` for the new row after `OutboxExpiry` (default 30 s). The delay continues after the publisher's manager is disposed. Multiple instances may receive the same `NOTIFY`, so each receiver gets its own read attempt during the retention window.
 
-If the publishing process crashes between `INSERT` and the scheduled `DELETE`, the row will linger; operators can add a periodic prune (`DELETE FROM signalr_backplane_outbox WHERE created_at < now() - interval '1 hour'`) for defence-in-depth.
+If the publishing process exits or its data source is disposed before the scheduled `DELETE`, the row can linger. Operators can add a periodic prune (`DELETE FROM signalr_backplane_outbox WHERE created_at < now() - interval '1 hour'`).
 
 ### Disabling the outbox
 
@@ -301,7 +304,7 @@ The `NpgsqlDataSource` is **not** disposed by the manager — its lifetime is co
 ## Thread safety
 
 - All three in-memory dictionaries are `ConcurrentDictionary` instances, making reads and writes from connection lifecycle callbacks thread-safe.
-- `OnNotification` is invoked on the thread that calls `NpgsqlConnection.WaitAsync`. Delivery (`WriteToConnectionAsync`) is fire-and-forget (`_ = WriteToConnectionAsync(...)`), meaning individual message writes do not block the listener loop.
+- The notification callback queues payloads in arrival order. The listener processes them one at a time and awaits each outbox fetch before dispatching later notifications. Individual connection writes remain asynchronous.
 - Concurrent `Send*` calls each acquire a new pooled connection from `NpgsqlDataSource`, so there is no contention on the LISTEN connection.
 
 &nbsp;

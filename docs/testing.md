@@ -96,9 +96,9 @@ If test discovery fails because TUnit cannot bind its loopback telemetry listene
 
 ### `PostgreSqlOutboxLifecycleTests`
 
-The delayed-read and shutdown tests characterize the current ordering and cleanup behavior.
+The delayed-read and shutdown tests verify notification order and retention through publisher disposal.
 
 - `OutboxTable_IsCreatedAsUnlogged`
-- `DelayedOutboxRead_AllowsLaterInlineMessageToArriveFirst`
-- `PublisherShutdown_DeletesUnexpiredRowBeforeDelayedRead`
+- `DelayedOutboxRead_PreservesNotificationOrder`
+- `PublisherShutdown_RetainsOutboxRowUntilExpiry`
 - `ListenerReconnect_ReceivesNewOutboxMessage`

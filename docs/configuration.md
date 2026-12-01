@@ -98,13 +98,13 @@ options.OutboxTableName = "myapp_signalr_outbox";
 
 ### `OutboxExpiry`
 
-How long an outbox row lives before it is cleaned up. Defaults to `30 seconds`. After publishing, the manager schedules a fire-and-forget `DELETE` after this delay, giving all listeners a generous window to fetch the payload.
+How long the outbox row is retained before scheduled cleanup. Defaults to `30 seconds`. The delay continues after the publisher's manager is disposed, giving peer listeners the configured window to fetch the payload.
 
 ```csharp
 options.OutboxExpiry = TimeSpan.FromMinutes(1);
 ```
 
-> **Operational note:** If a publisher crashes between `INSERT` and the scheduled `DELETE`, an outbox row may linger. Operators are encouraged to add a periodic cleanup job (e.g. `DELETE FROM signalr_backplane_outbox WHERE created_at < now() - interval '1 hour'`) for defence-in-depth.
+> **Operational note:** If the publishing process exits or its data source is disposed before the scheduled `DELETE`, an outbox row may linger. Operators can add a periodic cleanup job (e.g. `DELETE FROM signalr_backplane_outbox WHERE created_at < now() - interval '1 hour'`).
 
 &nbsp;
 

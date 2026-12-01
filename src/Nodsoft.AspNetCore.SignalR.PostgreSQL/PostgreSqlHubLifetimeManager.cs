@@ -362,35 +362,27 @@ public sealed class PostgreSqlHubLifetimeManager<THub> : HubLifetimeManager<THub
             outboxId,
             _channelName);
 
-        // Fire-and-forget cleanup. We deliberately do NOT pass the manager's CTS token so that
-        // a graceful shutdown does not leave an orphaned row behind on the publishing instance.
         _ = ScheduleOutboxRowCleanupAsync(outboxId);
     }
 
     /// <summary>
     /// Waits for <see cref="PostgreSqlBackplaneOptions.OutboxExpiry"/> and then best-effort deletes
-    /// the outbox row created by <see cref="PublishViaOutboxAsync"/>. Errors are logged and swallowed.
+    /// the outbox row created by <see cref="PublishViaOutboxAsync"/>. The delay survives publisher
+    /// disposal so peers can fetch the row for the full retention window.
     /// </summary>
     private async Task ScheduleOutboxRowCleanupAsync(string outboxId)
     {
         try
         {
-            await Task.Delay(_options.OutboxExpiry, _cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // Manager is shutting down; attempt the delete immediately so the row does not linger.
-        }
+            await Task.Delay(_options.OutboxExpiry);
 
-        try
-        {
             await using NpgsqlCommand cmd = _dataSource.CreateCommand($"DELETE FROM {_outboxTableName} WHERE id = @id");
             cmd.Parameters.AddWithValue("id", outboxId);
             await cmd.ExecuteNonQueryAsync();
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Failed to delete outbox row '{OutboxId}'; it will be cleaned up by a future operation or operator-managed pruning.", outboxId);
+            _logger.LogDebug(ex, "Failed to clean up outbox row '{OutboxId}'; operator-managed pruning may be needed.", outboxId);
         }
     }
 
@@ -458,7 +450,8 @@ public sealed class PostgreSqlHubLifetimeManager<THub> : HubLifetimeManager<THub
             try
             {
                 _listenConnection = await _dataSource.OpenConnectionAsync(cancellationToken);
-                _listenConnection.Notification += OnNotification;
+                Queue<string> pendingNotifications = new();
+                _listenConnection.Notification += (_, notification) => pendingNotifications.Enqueue(notification.Payload);
 
                 await using (NpgsqlCommand cmd = _listenConnection.CreateCommand())
                 {
@@ -468,10 +461,18 @@ public sealed class PostgreSqlHubLifetimeManager<THub> : HubLifetimeManager<THub
 
                 _logger.LogInformation("PostgreSQL backplane listening on channel '{Channel}'", _channelName);
 
-                // Keep the connection alive, processing notifications.
+                // Drain notifications in order, including any received during the LISTEN command.
+                // Await an outbox read before dispatching the next notification.
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    await _listenConnection.WaitAsync(cancellationToken);
+                    if (pendingNotifications.TryDequeue(out string? payload))
+                    {
+                        await ProcessNotificationAsync(payload);
+                    }
+                    else
+                    {
+                        await _listenConnection.WaitAsync(cancellationToken);
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -491,17 +492,17 @@ public sealed class PostgreSqlHubLifetimeManager<THub> : HubLifetimeManager<THub
     }
 
     /// <summary>
-    /// Handles a PostgreSQL notification event. Inline payloads are deserialized directly
+    /// Processes a PostgreSQL notification. Inline payloads are deserialized directly
     /// into a <see cref="BackplaneMessage"/>; outbox-reference payloads (containing an
     /// <c>outboxId</c>) trigger an asynchronous fetch from the outbox table before dispatch.
     /// </summary>
-    private void OnNotification(object sender, NpgsqlNotificationEventArgs e)
+    private async Task ProcessNotificationAsync(string payload)
     {
         // Peek at the payload once to determine whether it's an inline message or an outbox reference.
         JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(e.Payload);
+            doc = JsonDocument.Parse(payload);
         }
         catch (JsonException ex)
         {
@@ -516,8 +517,7 @@ public sealed class PostgreSqlHubLifetimeManager<THub> : HubLifetimeManager<THub
                 && idEl.ValueKind == JsonValueKind.String
                 && idEl.GetString() is { Length: > 0 } outboxId)
             {
-                // Outbox reference: fetch and dispatch asynchronously to avoid blocking the listener loop.
-                _ = HandleOutboxNotificationAsync(outboxId);
+                await HandleOutboxNotificationAsync(outboxId);
                 return;
             }
 
@@ -536,6 +536,10 @@ public sealed class PostgreSqlHubLifetimeManager<THub> : HubLifetimeManager<THub
             {
                 Dispatch(message);
             }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to process backplane notification on channel '{Channel}'", _channelName);
         }
         finally
         {

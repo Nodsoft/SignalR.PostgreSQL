@@ -2,6 +2,8 @@
 
 **Architecture review of `3962f60` (`feature/outbox`)**
 
+After this review, cleanup was changed to honor `OutboxExpiry` across manager disposal, and listeners began dispatching inline and outbox notifications in arrival order. An outbox fetch can delay later notifications on the same listener. Scheduled cleanup still depends on the publishing process and its data source remaining available.
+
 The current outbox carries serialized SignalR invocations that exceed PostgreSQL’s `NOTIFY` payload limit. The row insert and publication of its ID commit together. The backplane offers best-effort live delivery. A disconnected listener can miss the reference permanently, publisher shutdown can shorten the fetch window, and asynchronous reads can reorder messages. Keep the table-and-reference approach for bounded transient traffic. Treat replay and acknowledged delivery as separate architecture requirements.
 
 ## Current transport
