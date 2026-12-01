@@ -34,18 +34,6 @@ jobs:
       - uses: dotnet/nbgv@3cf2d96c2aa00675081b59f401356ac1fb81092f # v0.5.1
         id: nbgv
 
-      - name: Install Aspire CLI
-        shell: pwsh
-        run: |
-          $toolsPath = Join-Path $env:RUNNER_TEMP 'aspire-tools'
-          $bundlePath = Join-Path $env:RUNNER_TEMP 'aspire-bundle'
-          dotnet tool install Aspire.Cli --version 17.0.0 --tool-path $toolsPath
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cliName = if ($IsWindows) { 'aspire.exe' } else { 'aspire' }
-          & (Join-Path $toolsPath $cliName) setup --install-path $bundlePath --non-interactive
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "AspireCliBundlePath=$bundlePath" >> $env:GITHUB_ENV
-
       - name: Restore dependencies
         run: dotnet restore
 
