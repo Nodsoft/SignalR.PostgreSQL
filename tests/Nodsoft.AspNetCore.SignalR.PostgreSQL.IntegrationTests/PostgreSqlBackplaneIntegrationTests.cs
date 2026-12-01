@@ -1,11 +1,11 @@
-using Microsoft.AspNetCore.SignalR.Protocol;
+using Microsoft.Extensions.Logging;
 
 namespace Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests;
 
 /// <summary>
 /// Integration tests for <see cref="PostgreSqlHubLifetimeManager{THub}"/> that exercise
 /// the full LISTEN/NOTIFY round-trip using a real PostgreSQL instance provided by
-/// <see cref="PostgreSqlContainerFixture"/>.
+/// <see cref="PostgreSqlAspireFixture"/>.
 /// <para>
 /// These tests verify:
 /// <list type="bullet">
@@ -15,8 +15,10 @@ namespace Nodsoft.AspNetCore.SignalR.PostgreSQL.IntegrationTests;
 /// </list>
 /// </para>
 /// </summary>
-[Collection(nameof(PostgreSqlContainerFixture))]
-public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixture fixture) : IAsyncDisposable
+[ClassDataSource<PostgreSqlAspireFixture>(Shared = SharedType.PerTestSession)]
+// The backplane derives its PostgreSQL channel from ChatHub, so these tests share it.
+[NotInParallel]
+public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlAspireFixture fixture) : IAsyncDisposable
 {
     /// <summary>
     /// Maximum time to wait for a PostgreSQL notification to be delivered to a local connection.
@@ -24,51 +26,80 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
     /// </summary>
     private static readonly TimeSpan DeliveryTimeout = TimeSpan.FromSeconds(10);
 
-    private readonly List<PostgreSqlHubLifetimeManager<ChatHub>> _managers = [];
+    private readonly List<IAsyncDisposable> _resources = [];
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    private PostgreSqlHubLifetimeManager<ChatHub> CreateManager()
+    private async Task<PostgreSqlHubLifetimeManager<ChatHub>> CreateManagerAsync(CancellationToken cancellationToken)
     {
-        var dataSource = fixture.CreateDataSource();
+        var dataSource = await fixture.CreateDataSourceAsync(cancellationToken);
+        _resources.Add(dataSource);
+
+        var logger = new ListenerLogger();
         var options = Options.Create(new PostgreSqlBackplaneOptions { DataSource = dataSource });
-        var manager = new PostgreSqlHubLifetimeManager<ChatHub>(options, NullLogger<PostgreSqlHubLifetimeManager<ChatHub>>.Instance);
-        _managers.Add(manager);
+        var manager = new PostgreSqlHubLifetimeManager<ChatHub>(options, logger);
+        _resources.Add(manager);
+
+        await logger.Ready.WaitAsync(DeliveryTimeout, cancellationToken);
         return manager;
     }
 
-    private static CancellationToken DeliveryToken(CancellationToken testCt)
-        => CancellationTokenSource.CreateLinkedTokenSource(testCt,
-               new CancellationTokenSource(DeliveryTimeout).Token).Token;
+    private static CancellationTokenSource CreateDeliveryCancellation(CancellationToken cancellationToken)
+    {
+        var delivery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        delivery.CancelAfter(DeliveryTimeout);
+        return delivery;
+    }
+
+    private sealed class ListenerLogger : ILogger<PostgreSqlHubLifetimeManager<ChatHub>>
+    {
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Ready => _ready.Task;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Information;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel) && formatter(state, exception)
+                .StartsWith("PostgreSQL backplane listening on channel ", StringComparison.Ordinal))
+            {
+                _ready.TrySetResult();
+            }
+        }
+    }
 
     // ── SendAllAsync ──────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task SendAllAsync_DeliversToAllLocalConnections()
+    [Test]
+    public async Task SendAllAsync_DeliversToAllLocalConnections(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var conn1 = new FakeHubConnectionContext("sa-1");
         var conn2 = new FakeHubConnectionContext("sa-2");
 
         await manager.OnConnectedAsync(conn1);
         await manager.OnConnectedAsync(conn2);
 
-        await manager.SendAllAsync("broadcast", [], TestContext.Current.CancellationToken);
+        await manager.SendAllAsync("broadcast", [], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await conn1.WaitForMessageAsync(ct);
-        await conn2.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await conn1.WaitForMessageAsync(delivery.Token);
+        await conn2.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(conn1.ReceivedMessages);
-        Assert.Single(conn2.ReceivedMessages);
-        var inv = Assert.IsType<InvocationMessage>(conn1.ReceivedMessages.Single());
-        Assert.Equal("broadcast", inv.Target);
+        var message = await Assert.That(conn1.ReceivedMessages).HasSingleItem();
+        await Assert.That(conn2.ReceivedMessages).HasSingleItem();
+        var inv = (await Assert.That(message).IsTypeOf<InvocationMessage>())!;
+        await Assert.That(inv.Target).IsEqualTo("broadcast");
     }
 
-    [Fact]
-    public async Task SendAllExceptAsync_ExcludesSpecifiedConnections()
+    [Test]
+    public async Task SendAllExceptAsync_ExcludesSpecifiedConnections(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var conn1 = new FakeHubConnectionContext("sae-1");
         var conn2 = new FakeHubConnectionContext("sae-2");
         var conn3 = new FakeHubConnectionContext("sae-3");
@@ -77,42 +108,42 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await manager.OnConnectedAsync(conn2);
         await manager.OnConnectedAsync(conn3);
 
-        await manager.SendAllExceptAsync("greet", [], ["sae-2"], TestContext.Current.CancellationToken);
+        await manager.SendAllExceptAsync("greet", [], ["sae-2"], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await conn1.WaitForMessageAsync(ct);
-        await conn3.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await conn1.WaitForMessageAsync(delivery.Token);
+        await conn3.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(conn1.ReceivedMessages);
-        Assert.Empty(conn2.ReceivedMessages);
-        Assert.Single(conn3.ReceivedMessages);
+        await Assert.That(conn1.ReceivedMessages).HasSingleItem();
+        await Assert.That(conn2.ReceivedMessages).IsEmpty();
+        await Assert.That(conn3.ReceivedMessages).HasSingleItem();
     }
 
     // ── SendConnectionAsync ───────────────────────────────────────────────────
 
-    [Fact]
-    public async Task SendConnectionAsync_DeliversToSpecificConnection()
+    [Test]
+    public async Task SendConnectionAsync_DeliversToSpecificConnection(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var target = new FakeHubConnectionContext("sc-target");
         var other = new FakeHubConnectionContext("sc-other");
 
         await manager.OnConnectedAsync(target);
         await manager.OnConnectedAsync(other);
 
-        await manager.SendConnectionAsync("sc-target", "dm", ["hello"], TestContext.Current.CancellationToken);
+        await manager.SendConnectionAsync("sc-target", "dm", ["hello"], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await target.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await target.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(target.ReceivedMessages);
-        Assert.Empty(other.ReceivedMessages);
+        await Assert.That(target.ReceivedMessages).HasSingleItem();
+        await Assert.That(other.ReceivedMessages).IsEmpty();
     }
 
-    [Fact]
-    public async Task SendConnectionsAsync_DeliversToMultipleSpecificConnections()
+    [Test]
+    public async Task SendConnectionsAsync_DeliversToMultipleSpecificConnections(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var conn1 = new FakeHubConnectionContext("scs-1");
         var conn2 = new FakeHubConnectionContext("scs-2");
         var conn3 = new FakeHubConnectionContext("scs-3");
@@ -121,23 +152,23 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await manager.OnConnectedAsync(conn2);
         await manager.OnConnectedAsync(conn3);
 
-        await manager.SendConnectionsAsync(["scs-1", "scs-3"], "ping", [], TestContext.Current.CancellationToken);
+        await manager.SendConnectionsAsync(["scs-1", "scs-3"], "ping", [], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await conn1.WaitForMessageAsync(ct);
-        await conn3.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await conn1.WaitForMessageAsync(delivery.Token);
+        await conn3.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(conn1.ReceivedMessages);
-        Assert.Empty(conn2.ReceivedMessages);
-        Assert.Single(conn3.ReceivedMessages);
+        await Assert.That(conn1.ReceivedMessages).HasSingleItem();
+        await Assert.That(conn2.ReceivedMessages).IsEmpty();
+        await Assert.That(conn3.ReceivedMessages).HasSingleItem();
     }
 
     // ── SendGroupAsync ────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task SendGroupAsync_DeliversToGroupMembers()
+    [Test]
+    public async Task SendGroupAsync_DeliversToGroupMembers(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var member1 = new FakeHubConnectionContext("sg-m1");
         var member2 = new FakeHubConnectionContext("sg-m2");
         var nonMember = new FakeHubConnectionContext("sg-nm");
@@ -145,24 +176,24 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await manager.OnConnectedAsync(member1);
         await manager.OnConnectedAsync(member2);
         await manager.OnConnectedAsync(nonMember);
-        await manager.AddToGroupAsync("sg-m1", "room", TestContext.Current.CancellationToken);
-        await manager.AddToGroupAsync("sg-m2", "room", TestContext.Current.CancellationToken);
+        await manager.AddToGroupAsync("sg-m1", "room", cancellationToken);
+        await manager.AddToGroupAsync("sg-m2", "room", cancellationToken);
 
-        await manager.SendGroupAsync("room", "groupMsg", [], TestContext.Current.CancellationToken);
+        await manager.SendGroupAsync("room", "groupMsg", [], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await member1.WaitForMessageAsync(ct);
-        await member2.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await member1.WaitForMessageAsync(delivery.Token);
+        await member2.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(member1.ReceivedMessages);
-        Assert.Single(member2.ReceivedMessages);
-        Assert.Empty(nonMember.ReceivedMessages);
+        await Assert.That(member1.ReceivedMessages).HasSingleItem();
+        await Assert.That(member2.ReceivedMessages).HasSingleItem();
+        await Assert.That(nonMember.ReceivedMessages).IsEmpty();
     }
 
-    [Fact]
-    public async Task SendGroupExceptAsync_ExcludesSpecifiedConnections()
+    [Test]
+    public async Task SendGroupExceptAsync_ExcludesSpecifiedConnections(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var conn1 = new FakeHubConnectionContext("sge-1");
         var conn2 = new FakeHubConnectionContext("sge-2");
         var conn3 = new FakeHubConnectionContext("sge-3");
@@ -170,25 +201,25 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await manager.OnConnectedAsync(conn1);
         await manager.OnConnectedAsync(conn2);
         await manager.OnConnectedAsync(conn3);
-        await manager.AddToGroupAsync("sge-1", "room2", TestContext.Current.CancellationToken);
-        await manager.AddToGroupAsync("sge-2", "room2", TestContext.Current.CancellationToken);
-        await manager.AddToGroupAsync("sge-3", "room2", TestContext.Current.CancellationToken);
+        await manager.AddToGroupAsync("sge-1", "room2", cancellationToken);
+        await manager.AddToGroupAsync("sge-2", "room2", cancellationToken);
+        await manager.AddToGroupAsync("sge-3", "room2", cancellationToken);
 
-        await manager.SendGroupExceptAsync("room2", "groupMsg", [], ["sge-2"], TestContext.Current.CancellationToken);
+        await manager.SendGroupExceptAsync("room2", "groupMsg", [], ["sge-2"], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await conn1.WaitForMessageAsync(ct);
-        await conn3.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await conn1.WaitForMessageAsync(delivery.Token);
+        await conn3.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(conn1.ReceivedMessages);
-        Assert.Empty(conn2.ReceivedMessages);
-        Assert.Single(conn3.ReceivedMessages);
+        await Assert.That(conn1.ReceivedMessages).HasSingleItem();
+        await Assert.That(conn2.ReceivedMessages).IsEmpty();
+        await Assert.That(conn3.ReceivedMessages).HasSingleItem();
     }
 
-    [Fact]
-    public async Task SendGroupsAsync_DeliversToMultipleGroups()
+    [Test]
+    public async Task SendGroupsAsync_DeliversToMultipleGroups(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var connA = new FakeHubConnectionContext("sgs-a");
         var connB = new FakeHubConnectionContext("sgs-b");
         var connC = new FakeHubConnectionContext("sgs-c");
@@ -196,26 +227,26 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await manager.OnConnectedAsync(connA);
         await manager.OnConnectedAsync(connB);
         await manager.OnConnectedAsync(connC);
-        await manager.AddToGroupAsync("sgs-a", "alpha", TestContext.Current.CancellationToken);
-        await manager.AddToGroupAsync("sgs-b", "beta", TestContext.Current.CancellationToken);
+        await manager.AddToGroupAsync("sgs-a", "alpha", cancellationToken);
+        await manager.AddToGroupAsync("sgs-b", "beta", cancellationToken);
 
-        await manager.SendGroupsAsync(["alpha", "beta"], "multiGroup", [], TestContext.Current.CancellationToken);
+        await manager.SendGroupsAsync(["alpha", "beta"], "multiGroup", [], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await connA.WaitForMessageAsync(ct);
-        await connB.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await connA.WaitForMessageAsync(delivery.Token);
+        await connB.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(connA.ReceivedMessages);
-        Assert.Single(connB.ReceivedMessages);
-        Assert.Empty(connC.ReceivedMessages);
+        await Assert.That(connA.ReceivedMessages).HasSingleItem();
+        await Assert.That(connB.ReceivedMessages).HasSingleItem();
+        await Assert.That(connC.ReceivedMessages).IsEmpty();
     }
 
     // ── SendUserAsync ─────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task SendUserAsync_DeliversToAllConnectionsOfUser()
+    [Test]
+    public async Task SendUserAsync_DeliversToAllConnectionsOfUser(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var alice1 = new FakeHubConnectionContext("su-alice-1", userId: "alice");
         var alice2 = new FakeHubConnectionContext("su-alice-2", userId: "alice");
         var bob = new FakeHubConnectionContext("su-bob", userId: "bob");
@@ -224,21 +255,21 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await manager.OnConnectedAsync(alice2);
         await manager.OnConnectedAsync(bob);
 
-        await manager.SendUserAsync("alice", "userMsg", [], TestContext.Current.CancellationToken);
+        await manager.SendUserAsync("alice", "userMsg", [], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await alice1.WaitForMessageAsync(ct);
-        await alice2.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await alice1.WaitForMessageAsync(delivery.Token);
+        await alice2.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(alice1.ReceivedMessages);
-        Assert.Single(alice2.ReceivedMessages);
-        Assert.Empty(bob.ReceivedMessages);
+        await Assert.That(alice1.ReceivedMessages).HasSingleItem();
+        await Assert.That(alice2.ReceivedMessages).HasSingleItem();
+        await Assert.That(bob.ReceivedMessages).IsEmpty();
     }
 
-    [Fact]
-    public async Task SendUsersAsync_DeliversToMultipleUsers()
+    [Test]
+    public async Task SendUsersAsync_DeliversToMultipleUsers(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var alice = new FakeHubConnectionContext("sus-alice", userId: "alice");
         var bob = new FakeHubConnectionContext("sus-bob", userId: "bob");
         var charlie = new FakeHubConnectionContext("sus-charlie", userId: "charlie");
@@ -247,25 +278,25 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await manager.OnConnectedAsync(bob);
         await manager.OnConnectedAsync(charlie);
 
-        await manager.SendUsersAsync(["alice", "bob"], "multiUser", [], TestContext.Current.CancellationToken);
+        await manager.SendUsersAsync(["alice", "bob"], "multiUser", [], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await alice.WaitForMessageAsync(ct);
-        await bob.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await alice.WaitForMessageAsync(delivery.Token);
+        await bob.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(alice.ReceivedMessages);
-        Assert.Single(bob.ReceivedMessages);
-        Assert.Empty(charlie.ReceivedMessages);
+        await Assert.That(alice.ReceivedMessages).HasSingleItem();
+        await Assert.That(bob.ReceivedMessages).HasSingleItem();
+        await Assert.That(charlie.ReceivedMessages).IsEmpty();
     }
 
     // ── Cross-instance delivery ───────────────────────────────────────────────
 
-    [Fact]
-    public async Task CrossInstance_SendAllAsync_DeliversToBothInstances()
+    [Test]
+    public async Task CrossInstance_SendAllAsync_DeliversToBothInstances(CancellationToken cancellationToken)
     {
         // Two independent manager instances sharing the same PostgreSQL channel.
-        var sender = CreateManager();
-        var receiver = CreateManager();
+        var sender = await CreateManagerAsync(cancellationToken);
+        var receiver = await CreateManagerAsync(cancellationToken);
 
         var senderConn = new FakeHubConnectionContext("ci-sender-conn");
         var receiverConn = new FakeHubConnectionContext("ci-receiver-conn");
@@ -273,101 +304,92 @@ public sealed class PostgreSqlBackplaneIntegrationTests(PostgreSqlContainerFixtu
         await sender.OnConnectedAsync(senderConn);
         await receiver.OnConnectedAsync(receiverConn);
 
-        // Allow LISTEN connections to establish before publishing.
-        await Task.Delay(200, TestContext.Current.CancellationToken);
+        await sender.SendAllAsync("crossBroadcast", [], cancellationToken);
 
-        await sender.SendAllAsync("crossBroadcast", [], TestContext.Current.CancellationToken);
-
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
 
         // Both the sender's own connection and the receiver's connection should get the message,
         // because the backplane delivers through NOTIFY → LISTEN on each server instance.
-        await senderConn.WaitForMessageAsync(ct);
-        await receiverConn.WaitForMessageAsync(ct);
+        await senderConn.WaitForMessageAsync(delivery.Token);
+        await receiverConn.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(senderConn.ReceivedMessages);
-        Assert.Single(receiverConn.ReceivedMessages);
+        await Assert.That(senderConn.ReceivedMessages).HasSingleItem();
+        await Assert.That(receiverConn.ReceivedMessages).HasSingleItem();
     }
 
-    [Fact]
-    public async Task CrossInstance_SendConnectionAsync_OnlyDeliveredOnHoldingInstance()
+    [Test]
+    public async Task CrossInstance_SendConnectionAsync_OnlyDeliveredOnHoldingInstance(CancellationToken cancellationToken)
     {
         // Instance A holds the connection; Instance B publishes a direct message.
-        var instanceA = CreateManager();
-        var instanceB = CreateManager();
+        var instanceA = await CreateManagerAsync(cancellationToken);
+        var instanceB = await CreateManagerAsync(cancellationToken);
 
         var conn = new FakeHubConnectionContext("ci-conn-1");
         await instanceA.OnConnectedAsync(conn);
 
-        // Allow LISTEN connections to establish.
-        await Task.Delay(200, TestContext.Current.CancellationToken);
-
         // Instance B sends directly to the connection that lives on Instance A.
-        await instanceB.SendConnectionAsync("ci-conn-1", "remoteDm", ["from-B"], TestContext.Current.CancellationToken);
+        await instanceB.SendConnectionAsync("ci-conn-1", "remoteDm", ["from-B"], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await conn.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await conn.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(conn.ReceivedMessages);
-        var inv = Assert.IsType<InvocationMessage>(conn.ReceivedMessages.Single());
-        Assert.Equal("remoteDm", inv.Target);
+        var message = await Assert.That(conn.ReceivedMessages).HasSingleItem();
+        var inv = (await Assert.That(message).IsTypeOf<InvocationMessage>())!;
+        await Assert.That(inv.Target).IsEqualTo("remoteDm");
     }
 
-    [Fact]
-    public async Task CrossInstance_SendGroupAsync_DeliversToGroupOnBothInstances()
+    [Test]
+    public async Task CrossInstance_SendGroupAsync_DeliversToGroupOnBothInstances(CancellationToken cancellationToken)
     {
-        var instanceA = CreateManager();
-        var instanceB = CreateManager();
+        var instanceA = await CreateManagerAsync(cancellationToken);
+        var instanceB = await CreateManagerAsync(cancellationToken);
 
         var connA = new FakeHubConnectionContext("cig-a");
         var connB = new FakeHubConnectionContext("cig-b");
 
         await instanceA.OnConnectedAsync(connA);
-        await instanceA.AddToGroupAsync("cig-a", "shared-room", TestContext.Current.CancellationToken);
+        await instanceA.AddToGroupAsync("cig-a", "shared-room", cancellationToken);
 
         await instanceB.OnConnectedAsync(connB);
-        await instanceB.AddToGroupAsync("cig-b", "shared-room", TestContext.Current.CancellationToken);
-
-        // Allow LISTEN connections to establish.
-        await Task.Delay(200, TestContext.Current.CancellationToken);
+        await instanceB.AddToGroupAsync("cig-b", "shared-room", cancellationToken);
 
         // Either instance sends to the group; both instances should deliver to their members.
-        await instanceA.SendGroupAsync("shared-room", "roomMsg", [], TestContext.Current.CancellationToken);
+        await instanceA.SendGroupAsync("shared-room", "roomMsg", [], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        await connA.WaitForMessageAsync(ct);
-        await connB.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        await connA.WaitForMessageAsync(delivery.Token);
+        await connB.WaitForMessageAsync(delivery.Token);
 
-        Assert.Single(connA.ReceivedMessages);
-        Assert.Single(connB.ReceivedMessages);
+        await Assert.That(connA.ReceivedMessages).HasSingleItem();
+        await Assert.That(connB.ReceivedMessages).HasSingleItem();
     }
 
     // ── Delivery content ──────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task SendAllAsync_DeliveredMessage_CarriesCorrectMethodNameAndArgs()
+    [Test]
+    public async Task SendAllAsync_DeliveredMessage_CarriesCorrectMethodNameAndArgs(CancellationToken cancellationToken)
     {
-        var manager = CreateManager();
+        var manager = await CreateManagerAsync(cancellationToken);
         var conn = new FakeHubConnectionContext("payload-conn");
         await manager.OnConnectedAsync(conn);
 
-        await manager.SendAllAsync("greet", ["world", 42], TestContext.Current.CancellationToken);
+        await manager.SendAllAsync("greet", ["world", 42], cancellationToken);
 
-        var ct = DeliveryToken(TestContext.Current.CancellationToken);
-        var msg = await conn.WaitForMessageAsync(ct);
+        using var delivery = CreateDeliveryCancellation(cancellationToken);
+        var msg = await conn.WaitForMessageAsync(delivery.Token);
 
-        var inv = Assert.IsType<InvocationMessage>(msg);
-        Assert.Equal("greet", inv.Target);
-        Assert.Equal(2, inv.Arguments.Length);
+        var inv = (await Assert.That(msg).IsTypeOf<InvocationMessage>())!;
+        await Assert.That(inv.Target).IsEqualTo("greet");
+        await Assert.That(inv.Arguments.Length).IsEqualTo(2);
     }
 
     // ── Disposal ──────────────────────────────────────────────────────────────
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var m in _managers)
+        foreach (var resource in _resources.AsEnumerable().Reverse())
         {
-            await m.DisposeAsync();
+            await resource.DisposeAsync();
         }
     }
 }
