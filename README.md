@@ -105,7 +105,7 @@ All backplane configuration lives in `PostgreSqlBackplaneOptions`:
 | `DataSource` | `NpgsqlDataSource?` | _none_ | A pre-configured Npgsql data source. **Takes precedence** over `ConnectionString` when both are set. |
 | `InlinePayloadThresholdBytes` | `int` | `7500` | Maximum UTF-8 byte size of a serialized message that is sent inline through `pg_notify` without an extra DB round-trip. Larger messages use the outbox. |
 | `UseOutbox` | `bool` | `true` | When `true`, oversized messages are transparently relayed through an outbox table. When `false`, oversized messages are dropped with a warning. |
-| `OutboxTableName` | `string` | `signalr_backplane_outbox` | Identifier of the outbox table; must match `^[a-z0-9_]+$`. The table is auto-created on startup. |
+| `OutboxTableName` | `string` | `signalr_backplane_outbox` | Identifier of the outbox table. Must match `^[a-z0-9_]+$`. The backplane creates missing tables as `UNLOGGED` and uses existing tables with their current persistence. [Outbox table behavior](docs/configuration.md#outboxtablename) |
 | `OutboxExpiry` | `TimeSpan` | `30 s` | Lifetime of an outbox row before it is cleaned up by the publisher. |
 
 Exactly one of `ConnectionString` or `DataSource` must be provided. Omitting both throws an `InvalidOperationException` at startup.

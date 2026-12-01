@@ -395,15 +395,15 @@ public sealed class PostgreSqlHubLifetimeManager<THub> : HubLifetimeManager<THub
     }
 
     /// <summary>
-    /// Idempotently provisions the outbox table and supporting index. Safe to call concurrently
-    /// across multiple manager instances thanks to <c>CREATE TABLE IF NOT EXISTS</c>.
+    /// Creates the unlogged outbox table and its supporting index when they are missing.
+    /// Existing tables retain their persistence setting.
     /// </summary>
     private async Task EnsureOutboxTableAsync(CancellationToken cancellationToken)
     {
         try
         {
             string ddl =
-                $"CREATE TABLE IF NOT EXISTS {_outboxTableName} (" +
+                $"CREATE UNLOGGED TABLE IF NOT EXISTS {_outboxTableName} (" +
                 "  id text PRIMARY KEY," +
                 "  channel text NOT NULL," +
                 "  payload text NOT NULL," +

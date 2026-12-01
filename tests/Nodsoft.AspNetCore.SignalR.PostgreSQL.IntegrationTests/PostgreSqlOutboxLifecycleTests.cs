@@ -14,6 +14,25 @@ public sealed class PostgreSqlOutboxLifecycleTests(PostgreSqlAspireFixture fixtu
     private NpgsqlDataSource? _database;
 
     [Test]
+    public async Task OutboxTable_IsCreatedAsUnlogged(CancellationToken cancellationToken)
+    {
+        NpgsqlDataSource database = await OpenDatabaseAsync(cancellationToken);
+        using CancellationTokenSource deadline = CreateDeadline(cancellationToken);
+        CancellationToken token = deadline.Token;
+        await using var manager = await StartManagerAsync(database, token);
+
+        await using var command = database.CreateCommand("""
+            SELECT relpersistence::text
+            FROM pg_catalog.pg_class
+            WHERE oid = pg_catalog.to_regclass(@outbox_table)
+            """);
+        command.Parameters.AddWithValue("outbox_table", _outboxTable);
+        var persistence = (string?)await command.ExecuteScalarAsync(token);
+
+        await Assert.That(persistence).IsEqualTo("u");
+    }
+
+    [Test]
     public async Task DelayedOutboxRead_AllowsLaterInlineMessageToArriveFirst(CancellationToken cancellationToken)
     {
         NpgsqlDataSource database = await OpenDatabaseAsync(cancellationToken);

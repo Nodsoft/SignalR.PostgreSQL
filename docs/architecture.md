@@ -194,10 +194,10 @@ Receivers detect the marker and fetch the full `BackplaneMessage` by ID from the
 
 ### Outbox table
 
-Auto-created on startup via `CREATE TABLE IF NOT EXISTS`:
+An outbox-enabled manager creates the table and index at startup if they are missing.
 
 ```sql
-CREATE TABLE IF NOT EXISTS {OutboxTableName} (
+CREATE UNLOGGED TABLE IF NOT EXISTS {OutboxTableName} (
     id         text        PRIMARY KEY,
     channel    text        NOT NULL,
     payload    text        NOT NULL,
@@ -206,6 +206,8 @@ CREATE TABLE IF NOT EXISTS {OutboxTableName} (
 CREATE INDEX IF NOT EXISTS ix_{OutboxTableName}_created_at
     ON {OutboxTableName} (created_at);
 ```
+
+PostgreSQL skips write-ahead logging for data written to an unlogged table and its indexes. It truncates the table after a database crash or unclean shutdown and excludes its contents from standby replication. An existing outbox table keeps its current persistence, including a logged table from an earlier release. [PostgreSQL `CREATE TABLE`](https://www.postgresql.org/docs/16/sql-createtable.html)
 
 Both `OutboxTableName` (default `signalr_backplane_outbox`) and the channel name are validated against `^[a-z0-9_]+$` at construction time to prevent SQL identifier injection.
 

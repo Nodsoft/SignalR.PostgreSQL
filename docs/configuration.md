@@ -75,10 +75,10 @@ options.UseOutbox = false; // legacy "drop oversized" behaviour
 
 ### `OutboxTableName`
 
-Name of the outbox table. Must contain only lowercase letters, digits, and underscores (regex `^[a-z0-9_]+$`) to prevent SQL identifier injection. Defaults to `signalr_backplane_outbox`. The table is auto-created on first use via `CREATE TABLE IF NOT EXISTS`, so you do not have to provision it manually. Schema:
+Name of the outbox table. Must contain only lowercase letters, digits, and underscores (regex `^[a-z0-9_]+$`) to prevent SQL identifier injection. Defaults to `signalr_backplane_outbox`. An outbox-enabled manager creates the table as `UNLOGGED` at startup if it is missing.
 
 ```sql
-CREATE TABLE IF NOT EXISTS signalr_backplane_outbox (
+CREATE UNLOGGED TABLE IF NOT EXISTS signalr_backplane_outbox (
     id         text        PRIMARY KEY,
     channel    text        NOT NULL,
     payload    text        NOT NULL,
@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS signalr_backplane_outbox (
 CREATE INDEX IF NOT EXISTS ix_signalr_backplane_outbox_created_at
     ON signalr_backplane_outbox (created_at);
 ```
+
+An existing table keeps its current persistence. For unlogged tables, PostgreSQL skips write-ahead logging for table and index data, truncates the table after a database crash or unclean shutdown, and excludes its contents from standby replication. [PostgreSQL `CREATE TABLE`](https://www.postgresql.org/docs/16/sql-createtable.html)
 
 If you need to share the outbox across multiple deployments or isolate it per environment, override the name:
 
